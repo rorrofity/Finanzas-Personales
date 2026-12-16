@@ -5,9 +5,10 @@ import axios from '../../config/axios';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSpace } from '../../contexts/SpaceContext';
 import { createAppTheme } from '../../theme';
+import { notifyFinancialDataChanged } from '../../services/financialDataEvents';
 import FintocBankBalance from '../FintocBankBalance';
 
-jest.mock('../../config/axios', () => ({ get: jest.fn() }));
+jest.mock('../../config/axios', () => ({ get: jest.fn(), post: jest.fn() }));
 jest.mock('../../contexts/AuthContext', () => ({ useAuth: jest.fn() }));
 jest.mock('../../contexts/SpaceContext', () => ({ useSpace: jest.fn() }));
 const PATH = '/api/checking/fintoc/bank-balance';
@@ -106,4 +107,29 @@ test('regresar al teléfono vuelve a leer solo el snapshot guardado y actualiza 
   mount(); await screen.findByText('$1.234.567'); fireEvent(window, new Event('focus'));
   expect(await screen.findByText('$2.222.222')).toBeInTheDocument();
   expect(axios.get.mock.calls.map(call => call[0])).toEqual([PATH, PATH]);
+});
+
+test('la consulta manual vuelve a mostrar el saldo persistido al recibir el aviso financiero', async () => {
+  axios.get.mockResolvedValueOnce({ data: bank() }).mockResolvedValueOnce({ data: bank({ available: '2222222' }) });
+  axios.post.mockImplementationOnce(async () => {
+    notifyFinancialDataChanged();
+    return { data: { state: 'available', freshness: 'current' } };
+  });
+  mount();
+  await screen.findByText('$1.234.567');
+  expect(axios.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Consultar saldo con Fintoc' }));
+  expect(await screen.findByText('$2.222.222')).toBeInTheDocument();
+  expect(axios.post).toHaveBeenCalledTimes(1);
+  expect(axios.post).toHaveBeenCalledWith('/api/checking/refresh-bank-balance', undefined, expect.objectContaining({ signal: expect.anything() }));
+});
+
+test('si falla la consulta manual, permanece el saldo anterior y se avisa por separado', async () => {
+  axios.get.mockResolvedValue({ data: bank() });
+  axios.post.mockRejectedValueOnce(new Error('PRIVATE provider response'));
+  mount();
+  await screen.findByText('$1.234.567');
+  fireEvent.click(screen.getByRole('button', { name: 'Consultar saldo con Fintoc' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo consultar un saldo con Fintoc.');
+  expect(screen.getByText('$1.234.567')).toBeInTheDocument();
 });

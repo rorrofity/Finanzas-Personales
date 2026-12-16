@@ -68,7 +68,7 @@ test('sin coincidencias mantiene el filtro reversible y muestra estado vacío es
 });
 test('categorizar explícitamente retira la fila del filtro y actualiza contador sin tocar otros movimientos', async () => {
   mount(); await screen.findByText(rows[0].descripcion); fireEvent.click(toggle()); const row = screen.getByText(rows[0].descripcion).closest('tr');
-  expect(axios.get.mock.calls.map(([path]) => path).sort()).toEqual(['/api/categories', '/api/checking']);
+  expect(axios.get.mock.calls.map(([path]) => path).sort()).toEqual(['/api/categories', '/api/checking', '/api/checking/statement-balance']);
   const readsBeforeEdit = axios.get.mock.calls.length;
   fireEvent.mouseDown(within(row).getByRole('combobox')); fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: 'Comida ficticia' }));
   await waitFor(() => expect(screen.queryByText(rows[0].descripcion)).not.toBeInTheDocument()); expect(toggle()).toHaveAccessibleName('Sin categoría (2)');

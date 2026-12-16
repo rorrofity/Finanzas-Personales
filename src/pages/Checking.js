@@ -49,6 +49,13 @@ import ExpenseSplitControl from '../components/ExpenseSplitControl';
 import { hasExpenseSplit, matchesExpenseCategory } from '../utils/expenseSplits';
 
 const currency = (v) => new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' }).format(Number(v || 0));
+const importBalanceMessages = {
+  current: 'Se consultó el saldo con Fintoc. La fecha bancaria aparece en Cuenta Corriente.',
+  stale: 'Fintoc informó un saldo desactualizado. Revisa la fecha bancaria en Cuenta Corriente.',
+  unknown: 'Fintoc informó un saldo cuya fecha bancaria no pudo verificarse.',
+  unavailable: 'Fintoc todavía no tiene un saldo bancario disponible.',
+  failed: 'La consulta de saldo con Fintoc falló. Puedes volver a intentarla desde Cuenta Corriente.',
+};
 
 export default function Checking() {
   const { canEdit, canDelete } = useSpacePermissions();
@@ -62,6 +69,7 @@ export default function Checking() {
   currentScope.current = scope;
   const request = useRef({ version: 0, controller: null });
   const [rows, setRows] = useState([]);
+  const [statement, setStatement] = useState(null);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const pageSize = 20;
@@ -90,15 +98,17 @@ export default function Checking() {
     try {
       setLoading(true);
       setRows([]);
-      const [lRes, cRes] = await Promise.all([
+      const [lRes, cRes, statementRes] = await Promise.all([
         axios.get('/api/checking', { params: { year, month }, signal: controller.signal }),
         axios.get('/api/categories', { signal: controller.signal }),
+        axios.get('/api/checking/statement-balance', { signal: controller.signal }).catch(() => null),
       ]);
       if (!current()) return;
       const items = lRes.data?.items || [];
       setRows(items);
       setTotal(items.length);
       setCategories(cRes.data || []);
+      setStatement({ scope, balance: statementRes?.data });
     } catch (e) {
       if (current()) console.error(e);
     } finally {
@@ -215,12 +225,13 @@ export default function Checking() {
       const response = await axios.post('/api/checking/import-file', fd, {
         headers: { 'Content-Type': 'multipart/form-data' }
       });
-      
+      if (currentScope.current !== scope) return;
       setOpenImport(false);
       setSelectedFile(null);
       await load();
-      
-      const { inserted = 0, skipped = 0 } = response.data || {};
+      if (currentScope.current !== scope) return;
+
+      const { inserted = 0, skipped = 0, bankBalanceRefresh } = response.data || {};
       const message = inserted > 0 
         ? 'Transacciones importadas correctamente'
         : skipped > 0 
@@ -229,9 +240,10 @@ export default function Checking() {
       
       setImportResult({ 
         open: true, 
-        data: { inserted, skipped, message, isError: false }
+        data: { inserted, skipped, message, bankBalanceRefresh, isError: false }
       });
     } catch (e) {
+      if (currentScope.current !== scope) return;
       setImportResult({ 
         open: true, 
         data: { 
@@ -257,6 +269,7 @@ export default function Checking() {
 
   const monthNames = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
   const monthLabel = `${monthNames[month - 1]} ${year}`;
+  const statementBalance = statement?.scope === scope ? statement.balance : null;
 
   return (
     <Box>
@@ -310,6 +323,11 @@ export default function Checking() {
         <Button variant="contained" startIcon={<Add />} disabled={!canEdit} onClick={openNewMove}>Nuevo movimiento</Button>
       </Stack>
 
+      {statementBalance?.balance_date && statementBalance.known_balance != null && (
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>
+          Saldo de la cartola al {formatDateLocal(statementBalance.balance_date)} · <strong>{currency(statementBalance.known_balance)}</strong>
+        </Typography>
+      )}
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>Mostrando {filteredRows.length} de {total} movimientos</Typography>
 
       {isMobile ? (
@@ -565,6 +583,11 @@ export default function Checking() {
               <Typography variant="body2" sx={{ mb: 1 }}>
                 ⏭️ <strong>{importResult.data.skipped}</strong> transacciones duplicadas (omitidas)
               </Typography>
+              {importBalanceMessages[importResult.data.bankBalanceRefresh] && (
+                <Alert severity={importResult.data.bankBalanceRefresh === 'current' ? 'info' : 'warning'}>
+                  {importBalanceMessages[importResult.data.bankBalanceRefresh]}
+                </Alert>
+              )}
             </Box>
           )}
           

@@ -30,6 +30,7 @@ function fixtures(rowResponses) {
   axios.get.mockImplementation(path => {
     if (path === '/api/checking') return rowResponses[count++];
     if (path === '/api/categories') return Promise.resolve({ data: [] });
+    if (path === '/api/checking/statement-balance') return Promise.resolve({ data: null });
     throw new Error('Unexpected alternate balance request');
   });
 }
@@ -41,7 +42,7 @@ test('la referencia bancaria es única y los totales del mes son únicamente flu
   expect(axios.get.mock.calls.map(([url]) => url)).not.toContain('/api/checking/global-balance');
 });
 test('un saldo oficial ausente no se sustituye por un cálculo del historial', async () => {
-  fixtures([Promise.resolve({ data: { items: [], total: 0 } })]); render(element()); await waitFor(() => expect(axios.get).toHaveBeenCalledTimes(2));
+  fixtures([Promise.resolve({ data: { items: [], total: 0 } })]); render(element()); await waitFor(() => expect(axios.get).toHaveBeenCalledTimes(3));
   expect(screen.getByTestId('official-bank-panel')).toHaveTextContent('Saldo bancario no disponible'); expect(screen.queryByText(/Saldo calculado/)).not.toBeInTheDocument();
 });
 test('cambiar espacio retira de inmediato el historial anterior y descarta respuestas tardías', async () => {

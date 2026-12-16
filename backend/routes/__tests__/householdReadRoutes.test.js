@@ -1,11 +1,12 @@
 jest.mock('../../config/database',()=>({query:jest.fn(),pool:{connect:jest.fn()}}));
 jest.mock('../../models/SpaceMember',()=>({findMembership:jest.fn()}));
-jest.mock('../../services/fintocBankBalanceService',()=>({getBankBalance:jest.fn()}));
+jest.mock('../../services/fintocBankBalanceService',()=>({getBankBalance:jest.fn(),refreshBalance:jest.fn()}));
 jest.mock('../../controllers/fintocDailyController',()=>jest.requireActual('../../controllers/fintocDailyController').createFintocDailyController({getService:()=>mockDaily}));
 jest.mock('../../controllers/financialHealthController',()=>Object.fromEntries(['getSummary','getAlerts','dismissAlert','markAlertRead'].map(key=>[key,jest.fn((req,res)=>res.json({ok:true}))])));
 const mockDaily={getDailyStatus:jest.fn(),getReview:jest.fn(),run:jest.fn()};
 const db=require('../../config/database'),membership=require('../../models/SpaceMember'),bank=require('../../services/fintocBankBalanceService');
 const {generateToken}=require('../../middleware/auth');const fintoc=require('../fintocRoutes'),health=require('../financialHealthRoutes');
+const checking = require('../checkingRoutes');
 const {createCardStatementRouter}=require('../cardStatementRoutes');const {createCardStatementController}=require('../../controllers/cardStatementController');const healthController=require('../../controllers/financialHealthController');
 const originalEnv={...process.env};
 beforeEach(()=>{jest.clearAllMocks();process.env.JWT_SECRET='household-fixture-secret';process.env.FINTOC_OWNER_USER_ID='owner';membership.findMembership.mockResolvedValue({can_edit:false,can_delete:false});bank.getBankBalance.mockResolvedValue({provider:'fintoc',state:'available',available:'123',current:'456'});mockDaily.getDailyStatus.mockResolvedValue({state:'current',schedule:'07:00'});mockDaily.getReview.mockResolvedValue({items:[{externalId:'mov_private-bank-id',date:'2026-10-31',description:'Fixture purchase',type:'gasto',amount:'123',status:'confirmed',reason:'initial_unmatched',candidateCount:0,accountId:'PRIVATE-account',linkToken:'PRIVATE-link'}],total:1,limit:20,offset:0});});
@@ -20,3 +21,17 @@ test.each(['/alerts/fixture/read','/alerts/fixture/dismiss'])('readonly househol
 test('member with edit permission can mark alerts read',async()=>{membership.findMembership.mockResolvedValue({can_edit:true,can_delete:false});expect((await request(health,'/alerts/fixture/read',{method:'PUT'})).statusCode).toBe(200);expect(healthController.markAlertRead).toHaveBeenCalledTimes(1);});
 test.each(['/?year=2026&month=11','/fixture-run'])('readonly member can inspect saved statement %s without ingestion',async path=>{const service={list:jest.fn().mockResolvedValue({items:[]}),detail:jest.fn().mockResolvedValue({id:'fixture-run'}),ingest:jest.fn()};const router=createCardStatementRouter({env:{CARD_STATEMENTS_OWNER_USER_ID:'owner'},controller:createCardStatementController({getService:()=>service})});const res=await request(router,path);expect(res.statusCode).toBe(200);expect(res.headers['cache-control']).toBe('no-store');expect(service.ingest).not.toHaveBeenCalled();if(path.startsWith('/?'))expect(service.list).toHaveBeenCalledWith('owner',{year:'2026',month:'11'});else expect(service.detail).toHaveBeenCalledWith('owner','fixture-run');});
 test('revoked member cannot read statement evidence',async()=>{membership.findMembership.mockResolvedValue(null);const service={list:jest.fn()};const router=createCardStatementRouter({env:{CARD_STATEMENTS_OWNER_USER_ID:'owner'},controller:createCardStatementController({getService:()=>service})});expect((await request(router,'/?year=2026&month=11')).statusCode).toBe(403);expect(service.list).not.toHaveBeenCalled();});
+
+test('solo el titular puede actualizar el saldo mediante una operación explícita', async () => {
+  membership.findMembership.mockResolvedValue({ can_edit: true, can_delete: true });
+  const path = '/refresh-bank-balance';
+  expect((await request(checking, path, { method: 'POST' })).statusCode).toBe(403);
+  expect(bank.refreshBalance).not.toHaveBeenCalled();
+
+  bank.refreshBalance.mockResolvedValue({ state: 'available', freshness: 'stale', available: '123' });
+  const response = await request(checking, path, { actor: 'owner', method: 'POST' });
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['cache-control']).toBe('no-store');
+  expect(response.data).toEqual({ state: 'available', freshness: 'stale' });
+  expect(bank.refreshBalance).toHaveBeenCalledWith('owner');
+});

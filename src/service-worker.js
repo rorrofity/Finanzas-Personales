@@ -51,6 +51,7 @@ registerRoute(
     || url.pathname === '/api/dashboard/overview'
     || url.pathname === '/api/financial-health/summary'
     || url.pathname === '/api/checking/global-balance'
+    || url.pathname === '/api/checking/statement-balance'
     || url.pathname === '/api/checking/fintoc'
     || url.pathname.startsWith('/api/checking/fintoc/')
     || url.pathname === '/api/card-statements'

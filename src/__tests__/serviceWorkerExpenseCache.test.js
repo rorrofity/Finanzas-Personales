@@ -41,6 +41,7 @@ test('Fintoc no registra escrituras y conserva otras lecturas de cuenta corrient
   expect(routeFor('/api/checking/fintoc/preview', 'POST')).toBeUndefined();
   expect(routeFor('/api/checking/fintoc-other').handler.strategy).toBe('NetworkFirst');
   expect(routeFor('/api/checking/global-balance').handler.strategy).toBe('NetworkOnly');
+  expect(routeFor('/api/checking/statement-balance').handler.strategy).toBe('NetworkOnly');
 });
 
 test('no registra escrituras del dashboard ni otro prefijo parecido', () => {

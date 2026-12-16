@@ -1,6 +1,7 @@
 const Checking = require('../models/Checking');
 const db = require('../config/database');
 const { attachSplits } = require('../services/expenseSplitService');
+const { refreshBalance } = require('../services/fintocBankBalanceService');
 const { respondToSplitConstraint } = require('../utils/expenseSplitError');
 const XLSX = require('xlsx');
 
@@ -72,6 +73,15 @@ async function globalBalance(req, res) {
   } catch (e) { res.status(400).json({ error: e.message || 'Error al obtener saldo global' }); }
 }
 
+async function statementBalance(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    return res.json(await model.getKnownBalance(req.user.id));
+  } catch (_) {
+    return res.status(500).json({ error: 'No se pudo consultar el saldo de la cartola.' });
+  }
+}
+
 function ensureMovementValid(body) {
   const { fecha, descripcion, tipo, amount } = body;
   if (!fecha) throw new Error('Fecha requerida');
@@ -117,6 +127,16 @@ async function remove(req, res) {
   } catch (e) { res.status(400).json({ error: e.message || 'Error al eliminar movimiento' }); }
 }
 
+async function refreshAfterImport(req) {
+  if (!req.spacePerms?.isOwner || !req.actorId) return 'skipped';
+  try {
+    const balance = await refreshBalance(req.actorId);
+    return balance.state === 'available' ? balance.freshness : 'unavailable';
+  } catch (error) {
+    return error?.status === 403 ? 'skipped' : 'failed';
+  }
+}
+
 /**
  * Importar cartola Banco de Chile desde archivo Excel
  * Formato esperado:
@@ -151,11 +171,11 @@ async function importFile(req, res) {
         // Mapear columnas
         for (let j = 0; j < row.length; j++) {
           const cell = String(row[j]).toLowerCase();
-          if (cell.includes('fecha') && !colMap.fecha) colMap.fecha = j;
-          if (cell.includes('descripci') && !colMap.descripcion) colMap.descripcion = j;
-          if (cell.includes('cargo') && !colMap.cargos) colMap.cargos = j;
-          if (cell.includes('abono') && !colMap.abonos) colMap.abonos = j;
-          if (cell.includes('saldo') && !colMap.saldo) colMap.saldo = j;
+          if (cell.includes('fecha') && colMap.fecha === undefined) colMap.fecha = j;
+          if (cell.includes('descripci') && colMap.descripcion === undefined) colMap.descripcion = j;
+          if (cell.includes('cargo') && colMap.cargos === undefined) colMap.cargos = j;
+          if (cell.includes('abono') && colMap.abonos === undefined) colMap.abonos = j;
+          if (cell.includes('saldo') && colMap.saldo === undefined) colMap.saldo = j;
         }
         break;
       }
@@ -169,9 +189,10 @@ async function importFile(req, res) {
 
     console.log(`[checking] Header row: ${headerRowIdx}, colMap:`, colMap);
 
-    // Extraer transacciones y saldo actual
+    // El saldo de la cartola es evidencia histórica.
     const transactions = [];
-    let saldoActual = null; // Saldo de la primera transacción (más reciente)
+    let saldoCartola = null;
+    let fechaCartola = null;
     
     for (let i = headerRowIdx + 1; i < data.length; i++) {
       const row = data[i];
@@ -198,53 +219,32 @@ async function importFile(req, res) {
       
       const cargos = Number(row[colMap.cargos]) || 0;
       const abonos = Number(row[colMap.abonos]) || 0;
-      const saldo = colMap.saldo !== undefined ? Number(row[colMap.saldo]) || 0 : null;
-      
-      // Tomar el saldo de la primera transacción (la más reciente)
-      if (saldoActual === null && saldo !== null && saldo > 0) {
-        saldoActual = saldo;
-        console.log(`[checking] Saldo actual extraído de cartola: $${saldo}`);
+      if (cargos <= 0 && abonos <= 0) continue;
+      const rawBalance = row[colMap.saldo];
+      if ((typeof rawBalance === 'number' || (typeof rawBalance === 'string' && rawBalance.trim()))
+          && Number.isFinite(Number(rawBalance)) && (!fechaCartola || fecha > fechaCartola)) {
+        saldoCartola = Number(rawBalance);
+        fechaCartola = fecha;
       }
-      
-      // Si tiene cargo, es tipo 'cargo'. Si tiene abono, es tipo 'abono'
-      if (cargos > 0) {
-        transactions.push({
-          fecha,
-          descripcion,
-          tipo: 'cargo',
-          amount: cargos
-        });
-      } else if (abonos > 0) {
-        transactions.push({
-          fecha,
-          descripcion,
-          tipo: 'abono',
-          amount: abonos
-        });
-      }
+      transactions.push({ fecha, descripcion, tipo: cargos > 0 ? 'cargo' : 'abono', amount: cargos > 0 ? cargos : abonos });
     }
 
     if (transactions.length === 0) {
       return res.status(400).json({ error: 'No se encontraron transacciones válidas en el archivo' });
     }
 
-    console.log(`[checking] Parsed ${transactions.length} transactions, saldo actual: $${saldoActual}`);
-
     // Importar con detección de duplicados
     const result = await model.bulkImport(req.user.id, transactions);
     
     // Guardar saldo conocido si se extrajo
-    if (saldoActual !== null && transactions.length > 0) {
-      const fechaMasReciente = transactions[0].fecha; // Primera transacción = más reciente
-      await model.setKnownBalance(req.user.id, saldoActual, fechaMasReciente);
-      console.log(`[checking] Saldo conocido guardado: $${saldoActual} al ${fechaMasReciente}`);
-    }
+    if (fechaCartola) await model.setKnownBalance(req.user.id, saldoCartola, fechaCartola);
     
     res.json({
       inserted: result.inserted,
       skipped: result.skipped,
       total: transactions.length,
-      saldoActual: saldoActual
+      saldoActual: saldoCartola,
+      bankBalanceRefresh: await refreshAfterImport(req),
     });
 
   } catch (e) {
@@ -253,4 +253,4 @@ async function importFile(req, res) {
   }
 }
 
-module.exports = { getBalance, setBalance, list, summary, globalBalance, create, update, remove, importFile };
+module.exports = { getBalance, setBalance, list, summary, globalBalance, statementBalance, create, update, remove, importFile };

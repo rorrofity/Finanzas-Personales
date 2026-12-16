@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Box, Paper, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, Paper, Stack, Typography } from '@mui/material';
 import axios from '../config/axios';
 import { useAuth } from '../contexts/AuthContext';
 import { useSpace } from '../contexts/SpaceContext';
@@ -7,6 +7,7 @@ import useFinancialAutoRefresh from '../hooks/useFinancialAutoRefresh';
 import useOffline from '../hooks/useOffline';
 
 const PATH = '/api/checking/fintoc/bank-balance';
+const REFRESH_PATH = '/api/checking/refresh-bank-balance';
 const EMPTY = { balance: null, loading: true, forbidden: false, error: null };
 const integer = value => typeof value === 'string' && /^-?(0|[1-9]\d{0,19})$/.test(value);
 const validTime = value => value === null || (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value)));
@@ -32,15 +33,40 @@ export default function FintocBankBalance({ year, month }) {
   const { user } = useAuth();
   const { activeSpace } = useSpace();
   const { isOffline } = useOffline();
-  const canReadSpace = Boolean(user?.id && activeSpace?.ownerId && (activeSpace.isOwner === false || (activeSpace.isOwner === true && String(activeSpace.ownerId) === String(user.id))));
+  const canRefreshBank = Boolean(user?.id && activeSpace?.isOwner === true && String(activeSpace.ownerId) === String(user.id));
+  const canReadSpace = canRefreshBank || Boolean(user?.id && activeSpace?.ownerId && activeSpace.isOwner === false);
   const scope = `${user?.id || ''}:${activeSpace?.ownerId || ''}:${canReadSpace}:${year}:${month}`;
   const currentScope = useRef(scope);
   currentScope.current = scope;
   const generation = useRef(0);
   const [state, setState] = useState({ ...EMPTY, scope });
   const [refresh, setRefresh] = useState(0);
+  const [manual, setManual] = useState(null);
+  const manualRequest = useRef(null);
   const visible = state.scope === scope ? state : EMPTY;
+  const manualResult = manual?.scope === scope ? manual : null;
   useFinancialAutoRefresh(() => setRefresh(value => value + 1), { enabled: canReadSpace });
+
+  useEffect(() => () => {
+    manualRequest.current?.abort();
+    manualRequest.current = null;
+  }, [scope]);
+
+  async function refreshFromBank() {
+    if (!canRefreshBank || isOffline || manualRequest.current) return;
+    const controller = new AbortController();
+    manualRequest.current = controller;
+    setManual({ scope, loading: true });
+    const current = () => !controller.signal.aborted && currentScope.current === scope;
+    try {
+      await axios.post(REFRESH_PATH, undefined, { signal: controller.signal });
+      if (current()) setManual({ scope, loading: false });
+    } catch (_) {
+      if (current()) setManual({ scope, loading: false, error: 'No se pudo consultar un saldo con Fintoc. Revisa la fecha del saldo guardado.' });
+    } finally {
+      if (manualRequest.current === controller) manualRequest.current = null;
+    }
+  }
 
   useEffect(() => {
     const version = ++generation.current;
@@ -70,11 +96,18 @@ export default function FintocBankBalance({ year, month }) {
   const verified = balance?.freshness === 'current' && !visible.error && !isOffline;
   return (
     <Paper component="section" role="region" aria-label="Saldo bancario Fintoc" data-testid="fintoc-bank-balance"
-      variant="outlined" aria-busy={visible.loading}
+      variant="outlined" aria-busy={visible.loading || Boolean(manualResult?.loading)}
       sx={{ p: { xs: 2, sm: 2.5 }, mb: 2, minWidth: 0, overflowWrap: 'anywhere', borderTop: '3px solid', borderTopColor: 'primary.main' }}>
-      <Typography component="h2" variant="subtitle1" fontWeight={700}>Saldo informado por el banco</Typography>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} justifyContent="space-between" alignItems={{ sm: 'center' }}>
+        <Typography component="h2" variant="subtitle1" fontWeight={700}>Saldo informado por el banco</Typography>
+        {canRefreshBank && <Button size="small" variant="outlined" onClick={refreshFromBank}
+          disabled={visible.loading || manualResult?.loading || isOffline}>
+          {manualResult?.loading ? 'Consultando Fintoc…' : 'Consultar saldo con Fintoc'}
+        </Button>}
+      </Stack>
       {visible.loading && <Typography role="status" variant="body2" color="text.secondary" sx={{ mt: 1 }}>Consultando saldo bancario…</Typography>}
       {visible.error && <Alert severity="error" sx={{ mt: 1 }}>{visible.error}</Alert>}
+      {manualResult?.error && <Alert severity="warning" sx={{ mt: 1 }}>{manualResult.error}</Alert>}
       {balance?.state === 'unavailable' && <Box sx={{ mt: 1 }}>
         <Typography variant="body1" fontWeight={600}>Saldo bancario no disponible</Typography>
         <Typography variant="body2" color="text.secondary">Cuando exista una sincronización bancaria válida, se mostrará aquí su saldo guardado.</Typography>

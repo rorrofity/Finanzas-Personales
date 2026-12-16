@@ -16,11 +16,13 @@ class Checking {
   }
 
   /**
-   * Obtener saldo actual conocido (de la última cartola)
+   * Obtener el saldo histórico informado en la última cartola.
    */
   async getKnownBalance(userId) {
     const r = await this.query(
-      `SELECT known_balance, balance_date FROM checking_balances WHERE user_id=$1 AND known_balance IS NOT NULL ORDER BY balance_date DESC LIMIT 1`,
+      `SELECT known_balance, balance_date::text FROM checking_balances
+       WHERE user_id=$1 AND known_balance IS NOT NULL AND balance_date IS NOT NULL
+       ORDER BY balance_date DESC LIMIT 1`,
       [userId]
     );
     return r.rows[0] || null;
@@ -31,9 +33,7 @@ class Checking {
    */
   async setKnownBalance(userId, amount, balanceDate) {
     // Derivar año/mes de la fecha
-    const d = new Date(balanceDate);
-    const year = d.getFullYear();
-    const month = d.getMonth() + 1;
+    const [year, month] = balanceDate.split('-').map(Number);
     
     await this.query(
       `INSERT INTO checking_balances(user_id, year, month, initial_balance, known_balance, balance_date) 
@@ -41,7 +41,8 @@ class Checking {
        ON CONFLICT(user_id, year, month) DO UPDATE SET 
          known_balance = EXCLUDED.known_balance, 
          balance_date = EXCLUDED.balance_date,
-         updated_at = CURRENT_TIMESTAMP`,
+         updated_at = CURRENT_TIMESTAMP
+       WHERE checking_balances.balance_date IS NULL OR checking_balances.balance_date <= EXCLUDED.balance_date`,
       [userId, year, month, amount, balanceDate]
     );
     return { known_balance: amount, balance_date: balanceDate };
